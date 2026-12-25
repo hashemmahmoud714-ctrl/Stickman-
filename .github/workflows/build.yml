@@ -2,6 +2,8 @@ name: Build Stickman APK
 on:
   push:
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -517,3 +519,9 @@ jobs:
         with:
           name: stickman-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Publish download link
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk Stickman.apk
+          gh release create "v$GITHUB_RUN_NUMBER" Stickman.apk --repo "$GITHUB_REPOSITORY" --title Stickman --notes "Stickman assistant" --latest
