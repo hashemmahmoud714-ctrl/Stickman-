@@ -1,9 +1,9 @@
 name: Build Stickman APK
+permissions:
+  contents: write
 on:
   push:
   workflow_dispatch:
-permissions:
-  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -28,8 +28,8 @@ jobs:
                   applicationId 'com.stickbuddy'
                   minSdk 26
                   targetSdk 34
-                  versionCode 1
-                  versionName '1.0'
+                  versionCode 2
+                  versionName '2.0'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -42,12 +42,15 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.READ_CONTACTS"/>
+              <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
               <uses-permission android:name="android.permission.RECORD_AUDIO"/>
               <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
               <queries>
+                  <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
                   <intent><action android:name="android.speech.RecognitionService"/></intent>
                   <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
               </queries>
@@ -85,7 +88,7 @@ jobs:
           import android.widget.Toast;
 
           public class MainActivity extends Activity {
-              private EditText key, name, persona, model;
+              private EditText key, name, persona, model, voice;
 
               @Override
               protected void onCreate(Bundle b) {
@@ -97,8 +100,9 @@ jobs:
                   key = field(box, "مفتاح Gemini API", p.getString("key", ""));
                   key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
                   name = field(box, "اسم المساعد", p.getString("name", "عصام"));
-                  persona = field(box, "شخصيته", p.getString("persona", "صاحب خفيف الدم وبيساعد بجد"));
-                  model = field(box, "الموديل", p.getString("model", "gemini-3.8-flash"));
+                  persona = field(box, "شخصيته", p.getString("persona", "صاحبي الأنتيم، دمه خفيف، بيهزر ويقلش وبيساعد بجد"));
+                  model = field(box, "الموديل", p.getString("model2", "gemini-3.5-flash-lite"));
+                  voice = field(box, "الصوت (Puck / Charon / Kore / Fenrir)", p.getString("voice", "Puck"));
                   Button start = new Button(this);
                   start.setText("شغّل المساعد");
                   start.setOnClickListener(v -> startBuddy());
@@ -127,14 +131,16 @@ jobs:
                           .putString("key", key.getText().toString().trim())
                           .putString("name", name.getText().toString().trim())
                           .putString("persona", persona.getText().toString().trim())
-                          .putString("model", model.getText().toString().trim())
+                          .putString("model2", model.getText().toString().trim())
+                          .putString("voice", voice.getText().toString().trim())
                           .apply();
                   if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                      String[] perms = Build.VERSION.SDK_INT >= 33
-                              ? new String[]{Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS}
-                              : new String[]{Manifest.permission.RECORD_AUDIO};
-                      requestPermissions(perms, 1);
-                      Toast.makeText(this, "وافق على الميكروفون ودوس شغّل تاني", Toast.LENGTH_LONG).show();
+                      java.util.ArrayList<String> perms = new java.util.ArrayList<>();
+                      perms.add(Manifest.permission.RECORD_AUDIO);
+                      perms.add(Manifest.permission.READ_CONTACTS);
+                      if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS);
+                      requestPermissions(perms.toArray(new String[0]), 1);
+                      Toast.makeText(this, "وافق على الأذونات ودوس شغّل تاني", Toast.LENGTH_LONG).show();
                       return;
                   }
                   if (!Settings.canDrawOverlays(this)) {
@@ -218,41 +224,55 @@ jobs:
           cat > 'app/src/main/java/com/stickbuddy/OverlayService.java' <<'STICK_EOF'
           package com.stickbuddy;
 
+          import android.Manifest;
           import android.app.Notification;
           import android.app.NotificationChannel;
           import android.app.NotificationManager;
           import android.app.PendingIntent;
           import android.app.Service;
           import android.content.Intent;
-          import android.content.SharedPreferences;
+          import android.content.pm.PackageManager;
+          import android.content.pm.ResolveInfo;
           import android.content.pm.ServiceInfo;
+          import android.database.Cursor;
           import android.graphics.PixelFormat;
           import android.graphics.drawable.GradientDrawable;
+          import android.hardware.camera2.CameraCharacteristics;
+          import android.hardware.camera2.CameraManager;
+          import android.media.AudioFormat;
+          import android.media.AudioManager;
+          import android.media.AudioRecord;
+          import android.media.AudioTrack;
+          import android.media.MediaRecorder;
+          import android.net.Uri;
           import android.os.Build;
-          import android.os.Bundle;
           import android.os.Handler;
           import android.os.IBinder;
           import android.os.Looper;
-          import android.speech.RecognitionListener;
-          import android.speech.RecognizerIntent;
-          import android.speech.SpeechRecognizer;
+          import android.provider.AlarmClock;
+          import android.provider.ContactsContract;
           import android.speech.tts.TextToSpeech;
-          import android.speech.tts.UtteranceProgressListener;
+          import android.util.Base64;
           import android.view.Gravity;
           import android.view.MotionEvent;
           import android.view.View;
           import android.view.WindowManager;
           import android.widget.TextView;
-
           import org.json.JSONArray;
           import org.json.JSONObject;
-
+          import java.io.ByteArrayOutputStream;
           import java.io.InputStream;
           import java.io.OutputStream;
           import java.net.HttpURLConnection;
           import java.net.URL;
+          import java.nio.ByteBuffer;
+          import java.nio.ByteOrder;
           import java.nio.charset.StandardCharsets;
+          import java.text.SimpleDateFormat;
+          import java.util.Date;
+          import java.util.LinkedHashMap;
           import java.util.Locale;
+          import java.util.Map;
           import java.util.Scanner;
 
           public class OverlayService extends Service {
@@ -262,9 +282,10 @@ jobs:
               private StickmanView man;
               private TextView bubble;
               private WindowManager.LayoutParams manPos, bubblePos;
-              private SpeechRecognizer ear;
+              private volatile boolean hands = true;
+              private long lastTalk;
               private TextToSpeech voice;
-              private boolean busy, alive = true;
+              private volatile boolean alive = true;
               private final Runnable hideBubble = () -> bubble.setVisibility(View.GONE);
 
               @Override
@@ -314,19 +335,10 @@ jobs:
                   voice = new TextToSpeech(this, status -> {
                       if (status != TextToSpeech.SUCCESS) return;
                       if (voice.setLanguage(new Locale("ar", "EG")) < 0) voice.setLanguage(new Locale("ar"));
-                      voice.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                          public void onStart(String id) {
-                              main.post(() -> man.setState(StickmanView.TALK));
-                          }
-                          public void onDone(String id) {
-                              main.post(() -> rest());
-                          }
-                          public void onError(String id) {
-                              main.post(() -> rest());
-                          }
-                      });
                   });
-                  say("دوس عليا وكلمني", false);
+                  show("أنا سامعك، ناديني باسمي. دوسة عليا = أنام أو أصحى");
+                  main.postDelayed(hideBubble, 6000);
+                  new Thread(this::loop).start();
               }
 
               private WindowManager.LayoutParams params(int w, int h) {
@@ -335,14 +347,6 @@ jobs:
                           WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
                   p.gravity = Gravity.TOP | Gravity.LEFT;
                   return p;
-              }
-
-              private void rest() {
-                  if (!alive) return;
-                  busy = false;
-                  man.setState(StickmanView.IDLE);
-                  main.removeCallbacks(hideBubble);
-                  main.postDelayed(hideBubble, 6000);
               }
 
               private void show(String text) {
@@ -354,111 +358,336 @@ jobs:
                   bubble.setVisibility(View.VISIBLE);
               }
 
-              private void say(String text, boolean aloud) {
-                  show(text);
-                  if (aloud && voice.speak(text, TextToSpeech.QUEUE_FLUSH, null, "r") == TextToSpeech.SUCCESS) return;
-                  rest();
-              }
-
-              private void listen() {
-                  if (voice != null) voice.stop();
-                  if (ear != null) ear.destroy();
-                  if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-                      say("موبايلك مفيهوش خدمة التعرف على الصوت. ثبّت تطبيق Google", false);
-                      return;
-                  }
-                  busy = true;
-                  ear = SpeechRecognizer.createSpeechRecognizer(this);
-                  ear.setRecognitionListener(new RecognitionListener() {
-                      public void onReadyForSpeech(Bundle b) {
-                          man.setState(StickmanView.LISTEN);
-                          show("سامعك...");
+              /* ---------- hands-free loop ---------- */
+              private void loop() {
+                  while (alive) {
+                      if (!hands) {
+                          pause(200);
+                          continue;
                       }
-                      public void onResults(Bundle b) {
-                          java.util.ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                          if (r == null || r.isEmpty()) {
-                              say("مسمعتش، دوس تاني", false);
-                          } else {
-                              ask(r.get(0));
-                          }
-                      }
-                      public void onError(int code) {
-                          say("مسمعتش، دوس تاني (" + code + ")", false);
-                      }
-                      public void onBeginningOfSpeech() {}
-                      public void onRmsChanged(float v) {}
-                      public void onBufferReceived(byte[] b) {}
-                      public void onEndOfSpeech() {}
-                      public void onPartialResults(Bundle b) {}
-                      public void onEvent(int t, Bundle b) {}
-                  });
-                  Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-                  i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-                  i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-EG");
-                  ear.startListening(i);
-              }
-
-              private void ask(String heard) {
-                  man.setState(StickmanView.THINK);
-                  show(heard);
-                  SharedPreferences p = getSharedPreferences("cfg", MODE_PRIVATE);
-                  new Thread(() -> {
-                      String reply;
-                      boolean ok = false;
+                      byte[] pcm = record();
+                      if (pcm == null || !alive) continue;
+                      ui(() -> man.setState(StickmanView.THINK));
                       try {
-                          JSONObject user = turn("user", heard);
-                          JSONArray contents = new JSONArray();
-                          for (int i = 0; i < history.length(); i++) contents.put(history.get(i));
-                          contents.put(user);
-                          String sys = "اسمك " + p.getString("name", "") + ". شخصيتك: " + p.getString("persona", "")
-                                  + ". رد بالعامية المصرية في جملة أو جملتين، من غير رموز أو تنسيق لأن ردك هيتقري بصوت.";
-                          JSONObject body = new JSONObject()
-                                  .put("system_instruction", new JSONObject().put("parts",
-                                          new JSONArray().put(new JSONObject().put("text", sys))))
-                                  .put("contents", contents);
-                          HttpURLConnection c = (HttpURLConnection) new URL(
-                                  "https://generativelanguage.googleapis.com/v1beta/models/"
-                                          + p.getString("model", "gemini-3.8-flash") + ":generateContent").openConnection();
-                          c.setConnectTimeout(20000);
-                          c.setReadTimeout(60000);
-                          c.setRequestMethod("POST");
-                          c.setRequestProperty("Content-Type", "application/json");
-                          c.setRequestProperty("x-goog-api-key", p.getString("key", ""));
-                          c.setDoOutput(true);
-                          try (OutputStream o = c.getOutputStream()) {
-                              o.write(body.toString().getBytes(StandardCharsets.UTF_8));
-                          }
-                          int code = c.getResponseCode();
-                          if (code != 200) {
-                              reply = code == 429 ? "خلصنا الحد المجاني دلوقتي، جرب بعدين"
-                                      : "فيه مشكلة في الاتصال (" + code + ")، راجع المفتاح والموديل";
-                          } else {
-                              String json;
-                              try (InputStream in = c.getInputStream(); Scanner s = new Scanner(in, "UTF-8")) {
-                                  json = s.useDelimiter("\\A").next();
-                              }
-                              JSONArray parts = new JSONObject(json).getJSONArray("candidates").getJSONObject(0)
-                                      .getJSONObject("content").getJSONArray("parts");
-                              StringBuilder sb = new StringBuilder();
-                              for (int i = 0; i < parts.length(); i++) {
-                                  JSONObject part = parts.getJSONObject(i);
-                                  if (!part.optBoolean("thought")) sb.append(part.optString("text"));
-                              }
-                              reply = sb.toString().trim();
-                              history.put(user);
-                              history.put(turn("model", reply));
-                              while (history.length() > 12) history.remove(0);
-                              ok = true;
-                          }
+                          think(pcm);
                       } catch (Exception e) {
-                          reply = "مقدرتش أوصل للنت، جرب تاني";
+                          String m = e.getMessage() == null ? "" : e.getMessage();
+                          ui(() -> show("حصلت مشكلة " + m));
+                          pause(3000);
                       }
-                      final String out = reply;
-                      final boolean aloud = ok;
-                      main.post(() -> {
-                          if (alive) say(out, aloud);
+                      ui(() -> {
+                          man.setState(StickmanView.IDLE);
+                          main.removeCallbacks(hideBubble);
+                          main.postDelayed(hideBubble, 5000);
                       });
-                  }).start();
+                  }
+              }
+
+              private static void pause(long ms) {
+                  try {
+                      Thread.sleep(ms);
+                  } catch (InterruptedException ignored) {
+                  }
+              }
+
+              private void ui(Runnable r) {
+                  main.post(() -> {
+                      if (alive) r.run();
+                  });
+              }
+
+              private byte[] record() {
+                  int rate = 16000, frame = 1600; // 100 ms
+                  int min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+                  AudioRecord rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, rate,
+                          AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, frame * 8));
+                  ByteArrayOutputStream out = new ByteArrayOutputStream();
+                  java.util.ArrayDeque<byte[]> before = new java.util.ArrayDeque<>();
+                  short[] buf = new short[frame];
+                  double floor = 300;
+                  int loud = 0, quiet = 0, total = 0;
+                  boolean talking = false;
+                  try {
+                      if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+                          pause(1000);
+                          return null;
+                      }
+                      rec.startRecording();
+                      while (alive && hands) {
+                          int n = rec.read(buf, 0, frame);
+                          if (n <= 0) {
+                              pause(100);
+                              return null;
+                          }
+                          double sum = 0;
+                          for (int i = 0; i < n; i++) sum += (double) buf[i] * buf[i];
+                          double rms = Math.sqrt(sum / n);
+                          ByteBuffer bytes = ByteBuffer.allocate(n * 2).order(ByteOrder.LITTLE_ENDIAN);
+                          bytes.asShortBuffer().put(buf, 0, n);
+                          boolean voiced = rms > Math.max(floor * 2.5, 700);
+                          if (!talking) {
+                              before.add(bytes.array());
+                              while (before.size() > 5) before.remove();
+                              loud = voiced ? loud + 1 : 0;
+                              if (!voiced) floor = floor * 0.95 + rms * 0.05;
+                              if (loud >= 2) {
+                                  talking = true;
+                                  for (byte[] b : before) out.write(b, 0, b.length);
+                                  ui(() -> man.setState(StickmanView.LISTEN));
+                              }
+                          } else {
+                              out.write(bytes.array(), 0, n * 2);
+                              quiet = voiced ? 0 : quiet + 1;
+                              if (++total > 150 || quiet >= 10) return out.toByteArray();
+                          }
+                      }
+                      return null;
+                  } finally {
+                      rec.release();
+                  }
+              }
+
+              /* ---------- brain ---------- */
+              private static byte[] wav(byte[] pcm, int rate) {
+                  ByteBuffer b = ByteBuffer.allocate(44 + pcm.length).order(ByteOrder.LITTLE_ENDIAN);
+                  b.put("RIFF".getBytes()).putInt(36 + pcm.length).put("WAVEfmt ".getBytes()).putInt(16)
+                          .putShort((short) 1).putShort((short) 1).putInt(rate).putInt(rate * 2)
+                          .putShort((short) 2).putShort((short) 16).put("data".getBytes()).putInt(pcm.length).put(pcm);
+                  return b.array();
+              }
+
+              private JSONObject post(String model, JSONObject body) throws Exception {
+                  HttpURLConnection c = (HttpURLConnection) new URL(
+                          "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent").openConnection();
+                  c.setConnectTimeout(15000);
+                  c.setReadTimeout(45000);
+                  c.setRequestMethod("POST");
+                  c.setRequestProperty("Content-Type", "application/json");
+                  c.setRequestProperty("x-goog-api-key", cfg("key", ""));
+                  c.setDoOutput(true);
+                  try (OutputStream o = c.getOutputStream()) {
+                      o.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                  }
+                  int code = c.getResponseCode();
+                  if (code != 200) throw new java.io.IOException("(" + code + ")");
+                  try (InputStream in = c.getInputStream(); Scanner s = new Scanner(in, "UTF-8")) {
+                      return new JSONObject(s.useDelimiter("\\A").next());
+                  }
+              }
+
+              private String cfg(String k, String def) {
+                  return getSharedPreferences("cfg", MODE_PRIVATE).getString(k, def);
+              }
+
+              private static JSONArray parts(JSONObject response) throws org.json.JSONException {
+                  return response.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts");
+              }
+
+              private void think(byte[] pcm) throws Exception {
+                  String name = cfg("name", "عصام");
+                  boolean chatting = System.currentTimeMillis() - lastTalk < 45000;
+                  String sys = "اسمك " + name + ". " + cfg("persona", "")
+                          + ". انت صاحب المستخدم مش موظف خدمة عملاء: اتكلم عامية مصرية شبابية طبيعية، قصيرة (جملة أو اتنين)، "
+                          + "هزر وخليك تلقائي، من غير رموز أو إيموجي. الوقت دلوقتي: "
+                          + new SimpleDateFormat("EEEE yyyy-MM-dd HH:mm", Locale.US).format(new Date()) + ". "
+                          + "هتسمع تسجيل صوتي من الأوضة. "
+                          + (chatting ? "انتوا في وسط كلام، فرد لو الكلام موجه ليك. " : "رد بس لو المتكلم ناداك باسمك. ")
+                          + "لو دوشة أو كلام مش ليك خلي action = ignore. "
+                          + "رد JSON بس: {\"heard\":\"\",\"action\":\"\",\"arg\":\"\",\"text\":\"\",\"reply\":\"\"}. "
+                          + "action واحد من: none, ignore, open_app (arg اسم التطبيق من القايمة بالظبط), "
+                          + "alarm (arg بصيغة HH:MM بنظام 24 ساعة), timer (arg بالثواني), call (arg اسم أو رقم), "
+                          + "whatsapp (arg اسم أو رقم و text الرسالة), youtube (arg البحث), search (arg البحث), "
+                          + "maps (arg المكان), torch (arg on أو off), volume (arg up أو down). "
+                          + "متقولش إنك عملت حاجة مش في القايمة. التطبيقات: " + appNames();
+                  JSONObject audio = new JSONObject().put("inline_data", new JSONObject().put("mime_type", "audio/wav")
+                          .put("data", Base64.encodeToString(wav(pcm, 16000), Base64.NO_WRAP)));
+                  JSONArray contents = new JSONArray();
+                  for (int i = 0; i < history.length(); i++) contents.put(history.get(i));
+                  contents.put(new JSONObject().put("role", "user").put("parts", new JSONArray().put(audio)));
+                  JSONObject body = new JSONObject()
+                          .put("system_instruction", new JSONObject().put("parts",
+                                  new JSONArray().put(new JSONObject().put("text", sys))))
+                          .put("contents", contents)
+                          .put("generationConfig", new JSONObject().put("responseMimeType", "application/json"));
+                  JSONObject res = null;
+                  Exception last = null;
+                  for (String m : new String[]{cfg("model2", "gemini-3.5-flash-lite"), "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"}) {
+                      try {
+                          res = post(m, body);
+                          break;
+                      } catch (Exception e) {
+                          last = e;
+                      }
+                  }
+                  if (res == null) throw last;
+                  JSONArray p = parts(res);
+                  StringBuilder sb = new StringBuilder();
+                  for (int i = 0; i < p.length(); i++) {
+                      if (!p.getJSONObject(i).optBoolean("thought")) sb.append(p.getJSONObject(i).optString("text"));
+                  }
+                  JSONObject j = new JSONObject(sb.toString().trim());
+                  String action = j.optString("action", "none");
+                  if (action.equals("ignore")) return;
+                  String reply = j.optString("reply");
+                  String problem = act(action, j.optString("arg").trim(), j.optString("text"));
+                  if (problem != null) reply = problem;
+                  history.put(turn("user", j.optString("heard", "...")));
+                  history.put(turn("model", reply));
+                  while (history.length() > 12) history.remove(0);
+                  final String shown = reply;
+                  ui(() -> show(shown));
+                  speak(reply);
+                  lastTalk = System.currentTimeMillis();
+              }
+
+              /* ---------- actions ---------- */
+              private Map<String, String> apps() {
+                  Map<String, String> m = new LinkedHashMap<>();
+                  Intent i = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+                  for (ResolveInfo r : getPackageManager().queryIntentActivities(i, 0)) {
+                      m.put(r.loadLabel(getPackageManager()).toString(), r.activityInfo.packageName);
+                  }
+                  return m;
+              }
+
+              private String appNames() {
+                  return String.join("، ", apps().keySet());
+              }
+
+              private static String norm(String s) {
+                  return s.toLowerCase(Locale.ROOT).replaceAll("[أإآ]", "ا").replace('ة', 'ه').replace('ى', 'ي').trim();
+              }
+
+              private String number(String who) {
+                  if (who.matches("[+0-9 ]{5,}")) return who.replace(" ", "");
+                  if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return null;
+                  String found = null;
+                  try (Cursor c = getContentResolver().query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                          new String[]{ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                                  ContactsContract.CommonDataKinds.Phone.NUMBER}, null, null, null)) {
+                      while (c != null && c.moveToNext()) {
+                          if (c.getString(0) == null || c.getString(1) == null) continue;
+                          String n = norm(c.getString(0));
+                          if (n.equals(norm(who))) return c.getString(1).replace(" ", "");
+                          if (found == null && n.contains(norm(who))) found = c.getString(1).replace(" ", "");
+                      }
+                  }
+                  return found;
+              }
+
+              private void open(Intent i) {
+                  startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+              }
+
+              private void view(String url) {
+                  open(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+              }
+
+              private String act(String action, String arg, String text) {
+                  try {
+                      switch (action) {
+                          case "open_app": {
+                              for (Map.Entry<String, String> e : apps().entrySet()) {
+                                  if (!arg.isEmpty() && norm(e.getKey()).contains(norm(arg))) {
+                                      open(getPackageManager().getLaunchIntentForPackage(e.getValue()));
+                                      return null;
+                                  }
+                              }
+                              return "ملقتش التطبيق ده عندك";
+                          }
+                          case "alarm": {
+                              String[] t = arg.split(":");
+                              open(new Intent(AlarmClock.ACTION_SET_ALARM)
+                                      .putExtra(AlarmClock.EXTRA_HOUR, Integer.parseInt(t[0]))
+                                      .putExtra(AlarmClock.EXTRA_MINUTES, Integer.parseInt(t[1]))
+                                      .putExtra(AlarmClock.EXTRA_SKIP_UI, true));
+                              return null;
+                          }
+                          case "timer":
+                              open(new Intent(AlarmClock.ACTION_SET_TIMER)
+                                      .putExtra(AlarmClock.EXTRA_LENGTH, Integer.parseInt(arg))
+                                      .putExtra(AlarmClock.EXTRA_SKIP_UI, true));
+                              return null;
+                          case "call": {
+                              String num = number(arg);
+                              if (num == null) return "ملقتش الاسم ده في جهات الاتصال";
+                              open(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(num))));
+                              return null;
+                          }
+                          case "whatsapp": {
+                              String num = number(arg);
+                              if (num == null) return "ملقتش الاسم ده في جهات الاتصال";
+                              num = num.replaceAll("[^0-9+]", "");
+                              if (num.startsWith("01")) num = "2" + num;
+                              view("https://wa.me/" + num.replace("+", "") + "?text=" + Uri.encode(text));
+                              return null;
+                          }
+                          case "youtube":
+                              view("https://www.youtube.com/results?search_query=" + Uri.encode(arg));
+                              return null;
+                          case "search":
+                              view("https://www.google.com/search?q=" + Uri.encode(arg));
+                              return null;
+                          case "maps":
+                              view("geo:0,0?q=" + Uri.encode(arg));
+                              return null;
+                          case "torch": {
+                              CameraManager cm = getSystemService(CameraManager.class);
+                              for (String id : cm.getCameraIdList()) {
+                                  if (Boolean.TRUE.equals(cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE))) {
+                                      cm.setTorchMode(id, arg.equals("on"));
+                                      break;
+                                  }
+                              }
+                              return null;
+                          }
+                          case "volume":
+                              getSystemService(AudioManager.class).adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                                      arg.equals("down") ? AudioManager.ADJUST_LOWER : AudioManager.ADJUST_RAISE,
+                                      AudioManager.FLAG_SHOW_UI);
+                              return null;
+                          default:
+                              return null;
+                      }
+                  } catch (Exception e) {
+                      return "معرفتش أنفذ دي على موبايلك";
+                  }
+              }
+
+              /* ---------- voice ---------- */
+              private void speak(String text) {
+                  if (text.isEmpty()) return;
+                  try {
+                      JSONObject body = new JSONObject()
+                              .put("contents", new JSONArray().put(turn("user", text)))
+                              .put("generationConfig", new JSONObject()
+                                      .put("responseModalities", new JSONArray().put("AUDIO"))
+                                      .put("speechConfig", new JSONObject().put("voiceConfig", new JSONObject()
+                                              .put("prebuiltVoiceConfig", new JSONObject().put("voiceName", cfg("voice", "Puck"))))));
+                      JSONObject data = parts(post("gemini-3.8-flash-lite-tts", body)).getJSONObject(0).getJSONObject("inlineData");
+                      play(Base64.decode(data.getString("data"), Base64.DEFAULT));
+                  } catch (Exception e) {
+                      deviceSpeak(text);
+                  }
+              }
+
+              private void play(byte[] a) {
+                  int off = a.length > 44 && a[0] == 'R' && a[1] == 'I' ? 44 : 0;
+                  int len = (a.length - off) & ~1;
+                  AudioTrack t = new AudioTrack(AudioManager.STREAM_MUSIC, 24000, AudioFormat.CHANNEL_OUT_MONO,
+                          AudioFormat.ENCODING_PCM_16BIT, len, AudioTrack.MODE_STATIC);
+                  t.write(a, off, len);
+                  ui(() -> man.setState(StickmanView.TALK));
+                  t.play();
+                  pause(len / 48 + 300);
+                  t.release();
+              }
+
+              private void deviceSpeak(String text) {
+                  ui(() -> man.setState(StickmanView.TALK));
+                  if (voice == null || voice.speak(text, TextToSpeech.QUEUE_FLUSH, null, "r") != TextToSpeech.SUCCESS) return;
+                  pause(500);
+                  for (int i = 0; i < 300 && alive && voice.isSpeaking(); i++) pause(100);
               }
 
               private static JSONObject turn(String role, String text) throws org.json.JSONException {
@@ -488,7 +717,10 @@ jobs:
                               bubble.setVisibility(View.GONE);
                           }
                       } else if (e.getAction() == MotionEvent.ACTION_UP && !moved) {
-                          if (!busy || voice.isSpeaking()) listen();
+                          hands = !hands;
+                          man.setAlpha(hands ? 1f : 0.4f);
+                          show(hands ? "صحيت، ناديني" : "نمت، دوس عليا تصحيني");
+                          main.postDelayed(hideBubble, 3000);
                       }
                       return true;
                   }
@@ -498,7 +730,6 @@ jobs:
               public void onDestroy() {
                   alive = false;
                   main.removeCallbacks(hideBubble);
-                  if (ear != null) ear.destroy();
                   if (voice != null) voice.shutdown();
                   wm.removeView(man);
                   wm.removeView(bubble);
