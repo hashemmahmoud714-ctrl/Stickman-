@@ -1,0 +1,519 @@
+name: Build Stickman APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write project files
+        run: |
+          cat > 'settings.gradle' <<'STICK_EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          STICK_EOF
+          cat > 'build.gradle' <<'STICK_EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          STICK_EOF
+          mkdir -p 'app'
+          cat > 'app/build.gradle' <<'STICK_EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.stickbuddy'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.stickbuddy'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          STICK_EOF
+          mkdir -p 'app/src/main'
+          cat > 'app/src/main/AndroidManifest.xml' <<'STICK_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+              <queries>
+                  <intent><action android:name="android.speech.RecognitionService"/></intent>
+                  <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+              </queries>
+              <application android:label="Stickman" android:allowBackup="false">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".OverlayService" android:exported="false"
+                      android:foregroundServiceType="microphone"/>
+              </application>
+          </manifest>
+          STICK_EOF
+          mkdir -p 'app/src/main/java/com/stickbuddy'
+          cat > 'app/src/main/java/com/stickbuddy/MainActivity.java' <<'STICK_EOF'
+          package com.stickbuddy;
+
+          import android.Manifest;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.content.pm.PackageManager;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.text.InputType;
+          import android.widget.Button;
+          import android.widget.EditText;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          public class MainActivity extends Activity {
+              private EditText key, name, persona, model;
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  SharedPreferences p = getSharedPreferences("cfg", MODE_PRIVATE);
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setPadding(48, 48, 48, 48);
+                  key = field(box, "مفتاح Gemini API", p.getString("key", ""));
+                  key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                  name = field(box, "اسم المساعد", p.getString("name", "عصام"));
+                  persona = field(box, "شخصيته", p.getString("persona", "صاحب خفيف الدم وبيساعد بجد"));
+                  model = field(box, "الموديل", p.getString("model", "gemini-3.8-flash"));
+                  Button start = new Button(this);
+                  start.setText("شغّل المساعد");
+                  start.setOnClickListener(v -> startBuddy());
+                  box.addView(start);
+                  Button stop = new Button(this);
+                  stop.setText("اقفل المساعد");
+                  stop.setOnClickListener(v -> stopService(new Intent(this, OverlayService.class)));
+                  box.addView(stop);
+                  ScrollView sv = new ScrollView(this);
+                  sv.addView(box);
+                  setContentView(sv);
+              }
+
+              private EditText field(LinearLayout box, String label, String value) {
+                  TextView t = new TextView(this);
+                  t.setText(label);
+                  box.addView(t);
+                  EditText e = new EditText(this);
+                  e.setText(value);
+                  box.addView(e);
+                  return e;
+              }
+
+              private void startBuddy() {
+                  getSharedPreferences("cfg", MODE_PRIVATE).edit()
+                          .putString("key", key.getText().toString().trim())
+                          .putString("name", name.getText().toString().trim())
+                          .putString("persona", persona.getText().toString().trim())
+                          .putString("model", model.getText().toString().trim())
+                          .apply();
+                  if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                      String[] perms = Build.VERSION.SDK_INT >= 33
+                              ? new String[]{Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS}
+                              : new String[]{Manifest.permission.RECORD_AUDIO};
+                      requestPermissions(perms, 1);
+                      Toast.makeText(this, "وافق على الميكروفون ودوس شغّل تاني", Toast.LENGTH_LONG).show();
+                      return;
+                  }
+                  if (!Settings.canDrawOverlays(this)) {
+                      startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                              Uri.parse("package:" + getPackageName())));
+                      Toast.makeText(this, "فعّل الظهور فوق التطبيقات وارجع دوس شغّل", Toast.LENGTH_LONG).show();
+                      return;
+                  }
+                  startForegroundService(new Intent(this, OverlayService.class));
+                  moveTaskToBack(true);
+              }
+          }
+          STICK_EOF
+          mkdir -p 'app/src/main/java/com/stickbuddy'
+          cat > 'app/src/main/java/com/stickbuddy/StickmanView.java' <<'STICK_EOF'
+          package com.stickbuddy;
+
+          import android.content.Context;
+          import android.graphics.Canvas;
+          import android.graphics.Paint;
+          import android.view.View;
+
+          public class StickmanView extends View {
+              public static final int IDLE = 0, LISTEN = 1, THINK = 2, TALK = 3;
+              private int state = IDLE;
+              private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+              public StickmanView(Context c) {
+                  super(c);
+                  line.setStyle(Paint.Style.STROKE);
+                  line.setStrokeCap(Paint.Cap.ROUND);
+              }
+
+              public void setState(int s) {
+                  state = s;
+                  invalidate();
+              }
+
+              @Override
+              protected void onDraw(Canvas c) {
+                  float s = getWidth() / 100f;
+                  long t = System.currentTimeMillis();
+                  float swing = (float) Math.sin(t / 400.0) * 5;
+                  // white outline first, then black, so he shows on any background
+                  for (int pass = 0; pass < 2; pass++) {
+                      line.setColor(pass == 0 ? 0xFFFFFFFF : 0xFF111111);
+                      line.setStrokeWidth((pass == 0 ? 9 : 4.5f) * s);
+                      c.drawCircle(50 * s, 22 * s, 15 * s, line);
+                      c.drawLine(50 * s, 37 * s, 46 * s, 68 * s, line);
+                      // sitting legs, swinging
+                      c.drawLine(46 * s, 68 * s, 70 * s, 70 * s, line);
+                      c.drawLine(70 * s, 70 * s, (70 + swing) * s, 95 * s, line);
+                      c.drawLine(46 * s, 68 * s, 64 * s, 76 * s, line);
+                      c.drawLine(64 * s, 76 * s, (62 - swing) * s, 97 * s, line);
+                      // back arm
+                      c.drawLine(49 * s, 45 * s, 30 * s, 68 * s, line);
+                      // front arm depends on state
+                      if (state == LISTEN) {
+                          c.drawLine(49 * s, 45 * s, 72 * s, 42 * s, line);
+                          c.drawLine(72 * s, 42 * s, 66 * s, 22 * s, line);
+                      } else if (state == THINK) {
+                          c.drawLine(49 * s, 45 * s, 66 * s, 52 * s, line);
+                          c.drawLine(66 * s, 52 * s, 56 * s, 37 * s, line);
+                      } else if (state == TALK) {
+                          c.drawLine(49 * s, 45 * s, 68 * s, 52 * s, line);
+                          c.drawLine(68 * s, 52 * s, (82 + swing) * s, (38 - swing) * s, line);
+                      } else {
+                          c.drawLine(49 * s, 45 * s, 62 * s, 66 * s, line);
+                      }
+                  }
+                  line.setStrokeWidth(3 * s);
+                  c.drawPoint(45 * s, 19 * s, line);
+                  c.drawPoint(56 * s, 19 * s, line);
+                  float mouth = state == TALK ? Math.abs((float) Math.sin(t / 90.0)) * 4 : 0.5f;
+                  c.drawOval(45 * s, 27 * s, 56 * s, (28 + mouth) * s, line);
+                  postInvalidateDelayed(50);
+              }
+          }
+          STICK_EOF
+          mkdir -p 'app/src/main/java/com/stickbuddy'
+          cat > 'app/src/main/java/com/stickbuddy/OverlayService.java' <<'STICK_EOF'
+          package com.stickbuddy;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.app.Service;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.content.pm.ServiceInfo;
+          import android.graphics.PixelFormat;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.IBinder;
+          import android.os.Looper;
+          import android.speech.RecognitionListener;
+          import android.speech.RecognizerIntent;
+          import android.speech.SpeechRecognizer;
+          import android.speech.tts.TextToSpeech;
+          import android.speech.tts.UtteranceProgressListener;
+          import android.view.Gravity;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.widget.TextView;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.nio.charset.StandardCharsets;
+          import java.util.Locale;
+          import java.util.Scanner;
+
+          public class OverlayService extends Service {
+              private final Handler main = new Handler(Looper.getMainLooper());
+              private final JSONArray history = new JSONArray();
+              private WindowManager wm;
+              private StickmanView man;
+              private TextView bubble;
+              private WindowManager.LayoutParams manPos, bubblePos;
+              private SpeechRecognizer ear;
+              private TextToSpeech voice;
+              private boolean busy, alive = true;
+              private final Runnable hideBubble = () -> bubble.setVisibility(View.GONE);
+
+              @Override
+              public IBinder onBind(Intent i) {
+                  return null;
+              }
+
+              @Override
+              public void onCreate() {
+                  super.onCreate();
+                  NotificationManager nm = getSystemService(NotificationManager.class);
+                  nm.createNotificationChannel(new NotificationChannel("buddy", "المساعد", NotificationManager.IMPORTANCE_LOW));
+                  PendingIntent open = PendingIntent.getActivity(this, 0,
+                          new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+                  Notification n = new Notification.Builder(this, "buddy")
+                          .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                          .setContentTitle("المساعد شغال")
+                          .setContentIntent(open)
+                          .build();
+                  if (Build.VERSION.SDK_INT >= 30) {
+                      startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+                  } else {
+                      startForeground(1, n);
+                  }
+                  wm = getSystemService(WindowManager.class);
+                  float d = getResources().getDisplayMetrics().density;
+                  manPos = params((int) (110 * d), (int) (110 * d));
+                  manPos.x = 0;
+                  manPos.y = (int) (400 * d);
+                  man = new StickmanView(this);
+                  bubblePos = params((int) (240 * d), WindowManager.LayoutParams.WRAP_CONTENT);
+                  bubble = new TextView(this);
+                  GradientDrawable bg = new GradientDrawable();
+                  bg.setColor(0xFFFFFFFF);
+                  bg.setStroke((int) (2 * d), 0xFF111111);
+                  bg.setCornerRadius(16 * d);
+                  bubble.setBackground(bg);
+                  bubble.setTextColor(0xFF111111);
+                  bubble.setTextSize(15);
+                  bubble.setMaxLines(8);
+                  bubble.setPadding((int) (12 * d), (int) (8 * d), (int) (12 * d), (int) (8 * d));
+                  bubble.setVisibility(View.GONE);
+                  wm.addView(man, manPos);
+                  wm.addView(bubble, bubblePos);
+                  man.setOnTouchListener(new Dragger());
+
+                  voice = new TextToSpeech(this, status -> {
+                      if (status != TextToSpeech.SUCCESS) return;
+                      if (voice.setLanguage(new Locale("ar", "EG")) < 0) voice.setLanguage(new Locale("ar"));
+                      voice.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                          public void onStart(String id) {
+                              main.post(() -> man.setState(StickmanView.TALK));
+                          }
+                          public void onDone(String id) {
+                              main.post(() -> rest());
+                          }
+                          public void onError(String id) {
+                              main.post(() -> rest());
+                          }
+                      });
+                  });
+                  say("دوس عليا وكلمني", false);
+              }
+
+              private WindowManager.LayoutParams params(int w, int h) {
+                  WindowManager.LayoutParams p = new WindowManager.LayoutParams(w, h,
+                          WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
+                  p.gravity = Gravity.TOP | Gravity.LEFT;
+                  return p;
+              }
+
+              private void rest() {
+                  if (!alive) return;
+                  busy = false;
+                  man.setState(StickmanView.IDLE);
+                  main.removeCallbacks(hideBubble);
+                  main.postDelayed(hideBubble, 6000);
+              }
+
+              private void show(String text) {
+                  main.removeCallbacks(hideBubble);
+                  bubble.setText(text);
+                  bubblePos.x = manPos.x;
+                  bubblePos.y = Math.max(0, manPos.y - (int) (130 * getResources().getDisplayMetrics().density));
+                  wm.updateViewLayout(bubble, bubblePos);
+                  bubble.setVisibility(View.VISIBLE);
+              }
+
+              private void say(String text, boolean aloud) {
+                  show(text);
+                  if (aloud && voice.speak(text, TextToSpeech.QUEUE_FLUSH, null, "r") == TextToSpeech.SUCCESS) return;
+                  rest();
+              }
+
+              private void listen() {
+                  if (voice != null) voice.stop();
+                  if (ear != null) ear.destroy();
+                  if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+                      say("موبايلك مفيهوش خدمة التعرف على الصوت. ثبّت تطبيق Google", false);
+                      return;
+                  }
+                  busy = true;
+                  ear = SpeechRecognizer.createSpeechRecognizer(this);
+                  ear.setRecognitionListener(new RecognitionListener() {
+                      public void onReadyForSpeech(Bundle b) {
+                          man.setState(StickmanView.LISTEN);
+                          show("سامعك...");
+                      }
+                      public void onResults(Bundle b) {
+                          java.util.ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                          if (r == null || r.isEmpty()) {
+                              say("مسمعتش، دوس تاني", false);
+                          } else {
+                              ask(r.get(0));
+                          }
+                      }
+                      public void onError(int code) {
+                          say("مسمعتش، دوس تاني (" + code + ")", false);
+                      }
+                      public void onBeginningOfSpeech() {}
+                      public void onRmsChanged(float v) {}
+                      public void onBufferReceived(byte[] b) {}
+                      public void onEndOfSpeech() {}
+                      public void onPartialResults(Bundle b) {}
+                      public void onEvent(int t, Bundle b) {}
+                  });
+                  Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                  i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                  i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-EG");
+                  ear.startListening(i);
+              }
+
+              private void ask(String heard) {
+                  man.setState(StickmanView.THINK);
+                  show(heard);
+                  SharedPreferences p = getSharedPreferences("cfg", MODE_PRIVATE);
+                  new Thread(() -> {
+                      String reply;
+                      boolean ok = false;
+                      try {
+                          JSONObject user = turn("user", heard);
+                          JSONArray contents = new JSONArray();
+                          for (int i = 0; i < history.length(); i++) contents.put(history.get(i));
+                          contents.put(user);
+                          String sys = "اسمك " + p.getString("name", "") + ". شخصيتك: " + p.getString("persona", "")
+                                  + ". رد بالعامية المصرية في جملة أو جملتين، من غير رموز أو تنسيق لأن ردك هيتقري بصوت.";
+                          JSONObject body = new JSONObject()
+                                  .put("system_instruction", new JSONObject().put("parts",
+                                          new JSONArray().put(new JSONObject().put("text", sys))))
+                                  .put("contents", contents);
+                          HttpURLConnection c = (HttpURLConnection) new URL(
+                                  "https://generativelanguage.googleapis.com/v1beta/models/"
+                                          + p.getString("model", "gemini-3.8-flash") + ":generateContent").openConnection();
+                          c.setConnectTimeout(20000);
+                          c.setReadTimeout(60000);
+                          c.setRequestMethod("POST");
+                          c.setRequestProperty("Content-Type", "application/json");
+                          c.setRequestProperty("x-goog-api-key", p.getString("key", ""));
+                          c.setDoOutput(true);
+                          try (OutputStream o = c.getOutputStream()) {
+                              o.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                          }
+                          int code = c.getResponseCode();
+                          if (code != 200) {
+                              reply = code == 429 ? "خلصنا الحد المجاني دلوقتي، جرب بعدين"
+                                      : "فيه مشكلة في الاتصال (" + code + ")، راجع المفتاح والموديل";
+                          } else {
+                              String json;
+                              try (InputStream in = c.getInputStream(); Scanner s = new Scanner(in, "UTF-8")) {
+                                  json = s.useDelimiter("\\A").next();
+                              }
+                              JSONArray parts = new JSONObject(json).getJSONArray("candidates").getJSONObject(0)
+                                      .getJSONObject("content").getJSONArray("parts");
+                              StringBuilder sb = new StringBuilder();
+                              for (int i = 0; i < parts.length(); i++) {
+                                  JSONObject part = parts.getJSONObject(i);
+                                  if (!part.optBoolean("thought")) sb.append(part.optString("text"));
+                              }
+                              reply = sb.toString().trim();
+                              history.put(user);
+                              history.put(turn("model", reply));
+                              while (history.length() > 12) history.remove(0);
+                              ok = true;
+                          }
+                      } catch (Exception e) {
+                          reply = "مقدرتش أوصل للنت، جرب تاني";
+                      }
+                      final String out = reply;
+                      final boolean aloud = ok;
+                      main.post(() -> {
+                          if (alive) say(out, aloud);
+                      });
+                  }).start();
+              }
+
+              private static JSONObject turn(String role, String text) throws org.json.JSONException {
+                  return new JSONObject().put("role", role)
+                          .put("parts", new JSONArray().put(new JSONObject().put("text", text)));
+              }
+
+              private class Dragger implements View.OnTouchListener {
+                  private float downX, downY;
+                  private int startX, startY;
+                  private boolean moved;
+
+                  public boolean onTouch(View v, MotionEvent e) {
+                      if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                          downX = e.getRawX();
+                          downY = e.getRawY();
+                          startX = manPos.x;
+                          startY = manPos.y;
+                          moved = false;
+                      } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                          float dx = e.getRawX() - downX, dy = e.getRawY() - downY;
+                          if (Math.abs(dx) > 20 || Math.abs(dy) > 20) moved = true;
+                          if (moved) {
+                              manPos.x = startX + (int) dx;
+                              manPos.y = startY + (int) dy;
+                              wm.updateViewLayout(man, manPos);
+                              bubble.setVisibility(View.GONE);
+                          }
+                      } else if (e.getAction() == MotionEvent.ACTION_UP && !moved) {
+                          if (!busy || voice.isSpeaking()) listen();
+                      }
+                      return true;
+                  }
+              }
+
+              @Override
+              public void onDestroy() {
+                  alive = false;
+                  main.removeCallbacks(hideBubble);
+                  if (ear != null) ear.destroy();
+                  if (voice != null) voice.shutdown();
+                  wm.removeView(man);
+                  wm.removeView(bubble);
+                  super.onDestroy();
+              }
+          }
+          STICK_EOF
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Build
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stickman-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
